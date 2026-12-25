@@ -61,7 +61,7 @@ v1.4 分析实际 .NET 类型、方法、字段和 IL 指令，动态定位修�
 .\build.ps1
 ```
 
-输出为 `PCL原版下载恢复工具.exe`。`dnlib.dll` 在构建时嵌入 EXE，运行时无需旁置 DLL。
+输出为 `PCLDownLoadUnlocker.exe`。`dnlib.dll` 在构建时嵌入 EXE，运行时无需旁置 DLL。
 
 命令行接口：
 
