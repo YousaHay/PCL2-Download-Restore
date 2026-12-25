@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PCL 原版下载恢复工具（第三方）")]
 [assembly: AssemblyDescription("自动定位 PCL 原版下载限制，不按版本或整文件指纹筛选")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 class MainWindow : Form
 {
@@ -19,7 +19,7 @@ class MainWindow : Form
     readonly Button browse = new Button();
     public MainWindow(string initial)
     {
-        Text = "PCL 原版下载恢复工具 v1.3（第三方）";
+        Text = "PCL 原版下载恢复工具 v1.4（第三方）";
         Font = new Font("Microsoft YaHei UI", 10F);
         ClientSize = new Size(660, 370);
         FormBorderStyle = FormBorderStyle.FixedDialog;

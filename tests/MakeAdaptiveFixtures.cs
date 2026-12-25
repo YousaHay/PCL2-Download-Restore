@@ -24,18 +24,21 @@ class MakeAdaptiveFixtures
   using (var m=ModuleDefMD.Load(args[0]))
   {
    var init=m.Find("PCL.PageDownloadInstall",false).Methods.Single(x=>x.Name=="LoaderInit");
-   var marker=init.Body.Instructions.Single(i=>i.OpCode==OpCodes.Ldstr&&(string)i.Operand=="关闭下载");
-   marker.Operand="不同的限制实现";
-   m.Write(Path.Combine(args[1],"unknown-pattern.exe"));
+   var body=init.Body.Instructions;
+   var gate=body.Single(i=>i.OpCode==OpCodes.Call&&((IMethod)i.Operand).Name=="get_HasDeveloperKey");
+   // Two switchable gates in one entry point are ambiguous for the modern byte patch.
+   body.Insert(body.IndexOf(gate)+1,Instruction.Create(OpCodes.Call,(IMethod)gate.Operand));
+   init.Body.KeepOldMaxStack=true;
+   m.Write(Path.Combine(args[1],"multiple-gates.exe"));
   }
   using (var m=ModuleDefMD.Load(args[0]))
   {
-   var init=m.Find("PCL.PageDownloadInstall",false).Methods.Single(x=>x.Name=="LoaderInit");
-   var body=init.Body.Instructions;
-   var marker=body.Single(i=>i.OpCode==OpCodes.Ldstr&&(string)i.Operand=="关闭下载");
-   body.Insert(0,Instruction.Create(OpCodes.Br,body[body.IndexOf(marker)+1]));
-   init.Body.KeepOldMaxStack=true;
-   m.Write(Path.Combine(args[1],"external-branch.exe"));
+   var entry=m.Find("PCL.ModModpack",false).Methods.Single(x=>x.Name=="ModpackInstall"&&x.Parameters.Count==0);
+   var gate=entry.Body.Instructions.Single(i=>i.OpCode==OpCodes.Call&&((IMethod)i.Operand).Name=="get_HasDeveloperKey");
+   // A required modpack gate that is no longer recognizable as a switchable key call.
+   gate.OpCode=OpCodes.Ldc_I4_0;gate.Operand=null;
+   entry.Body.KeepOldMaxStack=true;
+   m.Write(Path.Combine(args[1],"missing-required-gate.exe"));
   }
   using (var m=ModuleDefMD.Load(args[2]))
   {
