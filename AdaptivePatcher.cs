@@ -37,9 +37,10 @@ public sealed class AnalysisResult
 {
     public string Version { get; internal set; }
     public string Detail { get; internal set; }
-    public int ChangeCount { get { return Changes.Count + ModpackChanges; } }
+    public int ChangeCount { get { return Changes.Count + (ModpackRebuild ? ModpackChanges : 0); } }
     public int ModpackChangeCount { get { return ModpackChanges; } }
     internal int ModpackChanges;
+    internal bool ModpackRebuild;
     internal readonly List<ByteChange> Changes = new List<ByteChange>();
 }
 
@@ -81,6 +82,88 @@ public static class Patcher
     {
         IMethod method = i.Operand as IMethod;
         return (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && method != null && method.Name == name;
+    }
+    static bool IsDeveloperKeyCall(Instruction i)
+    {
+        IMethod method = i.Operand as IMethod;
+        return i.OpCode == OpCodes.Call && method != null && method.Name == "get_HasDeveloperKey"
+            && method.DeclaringType != null && method.DeclaringType.Name == "ModSecret";
+    }
+    static bool IsForcedTrueGate(IList<Instruction> body, int index)
+    {
+        if (index < 0 || index + 5 >= body.Count) return false;
+        if (body[index].OpCode != OpCodes.Ldc_I4_1) return false;
+        for (int n = 1; n <= 4; n++) if (body[index + n].OpCode != OpCodes.Nop) return false;
+        return body[index + 5].OpCode.FlowControl == FlowControl.Cond_Branch;
+    }
+    static MethodDef UniqueMethod(ModuleDefMD module, string typeName, string methodName, int parameterCount)
+    {
+        MethodDef[] matches = module.GetTypes().Where(t => t.Name == typeName).SelectMany(t => t.Methods)
+            .Where(m => m.Name == methodName && m.HasBody && m.MethodSig != null && m.MethodSig.Params.Count == parameterCount).ToArray();
+        if (matches.Length != 1) throw Unsupported("未找到唯一的 " + typeName + "." + methodName + "（" + parameterCount + " 参数）");
+        return matches[0];
+    }
+    static bool HasModernDeveloperRestriction(ModuleDefMD module)
+    {
+        string[] targetTypes = { "PageDownloadInstall", "PageDownloadModify", "ModModpack", "PageDownloadResourceDetail" };
+        foreach (TypeDef type in module.GetTypes())
+        {
+            bool target = targetTypes.Any(n => n == type.Name.ToString());
+            foreach (MethodDef method in type.Methods)
+            {
+                if (!method.HasBody) continue;
+                foreach (Instruction instruction in method.Body.Instructions)
+                {
+                    if (instruction.OpCode == OpCodes.Ldstr && ((string)instruction.Operand).StartsWith("PCL 不再提供 MC 下载功能", StringComparison.Ordinal)) return true;
+                    if (target && IsDeveloperKeyCall(instruction)) return true;
+                }
+            }
+        }
+        return false;
+    }
+    // Newer PCL builds gate each entry directly on ModSecret.HasDeveloperKey. Replace that five-byte
+    // call with "true" and four NOPs, preserving surrounding branches, exception regions and stack shape.
+    static bool PatchDeveloperGate(ModuleDefMD module, byte[] bytes, AnalysisResult result, MethodDef method, string label, bool required)
+    {
+        IList<Instruction> body = method.Body.Instructions;
+        Instruction[] calls = body.Where(IsDeveloperKeyCall).ToArray();
+        if (calls.Length > 1) throw Unsupported(label + "包含多个开发者密钥判断，无法安全确定修补位置");
+        if (calls.Length == 1)
+        {
+            Instruction call = calls[0];
+            if (call.GetSize() != 5) throw Unsupported(label + "的开发者密钥调用长度发生变化");
+            int offset = checked(CodeOffset(module, method, bytes) + (int)call.Offset);
+            AddChange(result, bytes, offset, 5, new byte[] { 0x17, 0x00, 0x00, 0x00, 0x00 });
+            return true;
+        }
+        int alreadyPatched = 0;
+        for (int n = 0; n < body.Count; n++) if (IsForcedTrueGate(body, n)) alreadyPatched++;
+        if (alreadyPatched == 1) return false;
+        if (alreadyPatched > 1) throw Unsupported(label + "包含多个已处理门控，无法确认状态");
+        if (required) throw Unsupported(label + "的下载限制结构发生变化");
+        return false;
+    }
+    static void RepairDeveloperRestrictions(ModuleDefMD module, byte[] bytes, AnalysisResult result)
+    {
+        MethodDef loader = UniqueMethod(module, "PageDownloadInstall", "LoaderInit", 0);
+        MethodDef entry = UniqueMethod(module, "ModModpack", "ModpackInstall", 0);
+        MethodDef dispatcher = UniqueMethod(module, "ModModpack", "ModpackInstall", 3);
+        MethodDef online = UniqueMethod(module, "PageDownloadResourceDetail", "InitializeStackResourceVersions", 1);
+        MethodDef modify = module.GetTypes().Where(t => t.Name == "PageDownloadModify").SelectMany(t => t.Methods)
+            .FirstOrDefault(m => m.Name == "LoadInstanceFinished" && m.HasBody && m.MethodSig != null && m.MethodSig.Params.Count == 1);
+
+        bool loaderChanged = PatchDeveloperGate(module, bytes, result, loader, "下载页面初始化", true);
+        bool modifyChanged = modify != null && PatchDeveloperGate(module, bytes, result, modify, "版本修改页入口", false);
+        int modpackChanged = 0;
+        if (PatchDeveloperGate(module, bytes, result, entry, "整合包本地导入入口", true)) modpackChanged++;
+        if (PatchDeveloperGate(module, bytes, result, dispatcher, "整合包安装分发逻辑", true)) modpackChanged++;
+        if (PatchDeveloperGate(module, bytes, result, online, "资源详情页在线安装按钮", true)) modpackChanged++;
+        result.ModpackChanges = modpackChanged;
+
+        bool anythingChanged = result.Changes.Count > 0;
+        result.Detail = (loaderChanged ? "已定位新版原版下载限制，可生成副本。" : (anythingChanged ? "原版下载页已使用正常入口。" : "下载页面已恢复正常，无需重复处理。")) + "\n" +
+            (modifyChanged ? "同时恢复版本修改页的原版入口。" : "版本修改页入口已正常或无需处理。") + "\n" +
+            (modpackChanged > 0 ? "整合包：将恢复本地导入、拖入和在线安装入口。" : "整合包：入口已恢复正常或无需处理。");
     }
     static bool LoadsField(Instruction i, FieldDef field)
     {
@@ -143,6 +226,11 @@ public static class Patcher
             if (loaders.Length != 1) throw Unsupported("未找到唯一的原版版本列表加载器");
             FieldDef loader = loaders[0];
             AnalysisResult result = new AnalysisResult { Version = module.Assembly == null ? "未知" : module.Assembly.Version.ToString() };
+            if (HasModernDeveloperRestriction(module))
+            {
+                RepairDeveloperRestrictions(module, bytes, result);
+                return result;
+            }
             IList<Instruction> instructions = init.Body.Instructions;
             Instruction[] markers = instructions.Where(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "关闭下载").ToArray();
             if (markers.Length > 1) throw Unsupported("关闭下载代码出现多次，无法确定修补位置");
@@ -206,6 +294,7 @@ public static class Patcher
             }
             ModpackRepair.Plan modpack = ModpackRepair.Inspect(module);
             result.ModpackChanges = modpack.Count;
+            result.ModpackRebuild = modpack.Count > 0;
             result.Detail = (markers.Length == 1 ? "已定位原版下载限制，可生成副本。" : "原版下载页已使用正常加载器。") + "\n" + extra +
                 (modpack.Count > 0 ? "\n整合包：将恢复本地导入、拖入和在线安装入口。" : "\n整合包：未发现已知安装限制。");
             return result;
@@ -225,7 +314,7 @@ public static class Patcher
                 if (bytes[change.Offset + n] != change.Before[n]) throw Unsupported("指令校验失败");
             Array.Copy(change.After, 0, bytes, change.Offset, change.After.Length);
         }
-        if (plan.ModpackChanges > 0) bytes = ModpackRepair.Repair(bytes);
+        if (plan.ModpackRebuild) bytes = ModpackRepair.Repair(bytes);
         if (AnalyzeBytes(bytes).ChangeCount != 0) throw Unsupported("输出结构复检未通过");
         string expected = Hash(bytes);
         bool created = false, complete = false;

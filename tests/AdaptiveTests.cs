@@ -64,9 +64,9 @@ class AdaptiveTests
    var shifted=Patcher.Analyze(Path.Combine(fixtures,"shifted-layout.exe"));
    Assert(shifted.Version=="9.8.7.6","Does not restrict assembly version");
    Assert(!Patcher.Check(Path.Combine(fixtures,"already-normal.exe")),"Accepts already normal different-version fixture");
-   foreach(string name in new[]{"unknown-pattern.exe","external-branch.exe"})
+   foreach(string name in new[]{"multiple-gates.exe","missing-required-gate.exe"})
    {
-    var path=Path.Combine(fixtures,name);Reject(()=>Patcher.Check(path),"Rejects ambiguous structure "+name);
+    var path=Path.Combine(fixtures,name);Reject(()=>Patcher.Check(path),"Rejects unsafe or incomplete gate structure "+name);
     var target=Path.Combine(folder,name+".bad.exe");Reject(()=>Patcher.Patch(path,target),"Does not patch ambiguous structure");
     Assert(!File.Exists(target),"Ambiguous structure creates no output");
    }
@@ -77,7 +77,7 @@ class AdaptiveTests
    var tool=typeof(Patcher).Assembly;
    using(var form=(Form)Activator.CreateInstance(tool.GetType("MainWindow"),new object[]{null}))
    {
-    Assert(form.Text.Contains("v1.3"),"GUI displays new version");
+     Assert(form.Text.Contains("v1.4"),"GUI displays new version");
     Assert(form.Controls.OfType<Button>().Any(b=>!b.Enabled),"Patch disabled before selection");
     var select=tool.GetType("MainWindow").GetMethod("SelectInput",BindingFlags.Instance|BindingFlags.NonPublic);
     select.Invoke(form,new object[]{Path.Combine(fixtures,"shifted-layout.exe")});
